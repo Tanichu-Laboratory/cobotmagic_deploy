@@ -8,6 +8,11 @@ section of a bridge YAML, in this order:
 ``action_chunk_smoothing`` -> ``chunk_interpolation`` ->
 ``chunk_terminal_displacement_filter``.
 
+In ``eef_absolute`` mode (``angle_columns`` = roll/pitch/yaw) the received
+chunk is first unwrapped in time and anchored to the current command's
+2*pi branch, all stages run on continuous angles, and the outputs are
+wrapped back to ``[-pi, pi)``. See :mod:`cobotmagic_deployment.common.eef_angles`.
+
 A new bridge can reuse the pipeline with::
 
     pipeline = ChunkPipeline(cfg['ros'], rate_hz)
@@ -32,6 +37,7 @@ from cobotmagic_deployment.common.action_processing import (
     validate_policy_action_mode,
 )
 from cobotmagic_deployment.common.bridge_log import BridgeLog
+from cobotmagic_deployment.common.eef_angles import align_angles, unwrap_chunk, wrap_angles
 
 DEFAULT_ADAPTIVE_JOINT_THRESHOLD = [0.024, 0.069, 0.070, 0.039, 0.046, 0.046, 0.0034]
 
@@ -123,11 +129,14 @@ class ChunkPipeline:
     """Chunk-level processing configured from a bridge ``ros`` YAML section.
 
     ``default_overlap_steps`` is the temporal-ensemble overlap used when
-    adaptive interpolation does not override it.
+    adaptive interpolation does not override it. ``angle_columns`` lists the
+    Euler-angle columns of an action row (``eef_angles.EEF_ANGLE_COLUMNS`` in
+    EEF mode, ``()`` for joint actions).
     """
 
-    def __init__(self, ros_cfg, rate_hz, default_overlap_steps=None, log=None):
+    def __init__(self, ros_cfg, rate_hz, default_overlap_steps=None, log=None, angle_columns=()):
         self.log = log or BridgeLog()
+        self.angle_columns = tuple(angle_columns)
         self.rate_hz = rate_hz
         self.default_overlap_steps = default_overlap_steps
         open_loop_steps = ros_cfg.get('open_loop_steps')
@@ -241,6 +250,13 @@ class ChunkPipeline:
             'chunk_monotonic_min_terminal_delta': self.monotonic_min_terminal_delta,
         }
 
+    def _angle_stages_enabled(self):
+        """Whether any stage does arithmetic across rows or against a reference pose."""
+        return bool(self.angle_columns) and (
+            self.lowpass_enabled or self.monotonic_enabled or self.smoothing_enabled
+            or self.interpolation_enabled or self.terminal_filter_enabled
+        )
+
     def _steps_to_execute(self, chunk_size):
         return chunk_size if self.open_loop_steps is None else min(self.open_loop_steps, chunk_size)
 
@@ -255,6 +271,11 @@ class ChunkPipeline:
         received_left = left.copy()
         received_right = right.copy()
         chunk_size = int(left.shape[0])
+        # Without an enabled stage the chunk passes through bit-identical.
+        angle_cols = self.angle_columns if self._angle_stages_enabled() else ()
+        if angle_cols:
+            left = unwrap_chunk(left, command_left, angle_cols)
+            right = unwrap_chunk(right, command_right, angle_cols)
 
         if self.lowpass_enabled:
             try:
@@ -281,8 +302,8 @@ class ChunkPipeline:
                 f"rms_delta={float(np.sqrt(np.mean(lowpass_delta ** 2))):.6f} "
                 f"max_delta={float(np.max(np.abs(lowpass_delta))):.6f}"
             )
-        lowpass_left = left.copy()
-        lowpass_right = right.copy()
+        lowpass_left = wrap_angles(left, angle_cols)
+        lowpass_right = wrap_angles(right, angle_cols)
 
         if self.monotonic_enabled:
             before_left = left.copy()
@@ -315,8 +336,8 @@ class ChunkPipeline:
                 f"rms_delta={float(np.sqrt(np.mean(monotonic_delta ** 2))):.6f} "
                 f"max_delta={float(np.max(np.abs(monotonic_delta))):.6f}"
             )
-        monotonic_left = left.copy()
-        monotonic_right = right.copy()
+        monotonic_left = wrap_angles(left, angle_cols)
+        monotonic_right = wrap_angles(right, angle_cols)
 
         if self.smoothing_enabled:
             left, right = smooth_dual_action_chunks_savgol(
@@ -391,6 +412,11 @@ class ChunkPipeline:
         terminal_endpoint_index = min(max(int(steps_to_execute), 1), chunk_size) - 1
         if self.terminal_filter_enabled:
             try:
+                if angle_cols:
+                    # Compare/cancel against the request pose on the chunk's branch.
+                    endpoint_row = min(max(int(steps_to_execute), 1), chunk_size) - 1
+                    initial_left = align_angles(initial_left, left[endpoint_row], angle_cols)
+                    initial_right = align_angles(initial_right, right[endpoint_row], angle_cols)
                 (
                     left, right,
                     terminal_delta_left, terminal_delta_right,
@@ -414,8 +440,8 @@ class ChunkPipeline:
                 )
 
         return {
-            'left': left.copy(),
-            'right': right.copy(),
+            'left': wrap_angles(left, angle_cols),
+            'right': wrap_angles(right, angle_cols),
             'vel': None if vel is None else vel.copy(),
             'received_left': received_left,
             'received_right': received_right,

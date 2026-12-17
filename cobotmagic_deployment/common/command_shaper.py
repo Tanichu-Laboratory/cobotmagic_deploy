@@ -7,6 +7,10 @@ into the command to publish, applying the ``ros`` options in this order:
 ``gripper_hysteresis`` -> ``gripper_threshold`` -> ``command_delta_deadband``
 -> ``first_action_delta_scale`` -> ``initial_pose_delta_override``.
 
+With ``angle_columns`` (EEF roll/pitch/yaw) every stage that blends or
+differences two poses first moves the target onto the reference's 2*pi
+branch and wraps its result back to ``[-pi, pi)``.
+
 Also provides :class:`PolicyGripperInput` (``policy_gripper_input``: which
 gripper value is reported to the policy) and :class:`VelocityIntegrator`
 (``action_mode: velocity``).
@@ -24,6 +28,7 @@ from cobotmagic_deployment.common.action_processing import (
     threshold_gripper_targets,
 )
 from cobotmagic_deployment.common.bridge_log import BridgeLog
+from cobotmagic_deployment.common.eef_angles import align_angles, angle_delta, wrap_angles
 from cobotmagic_deployment.common.gripper_hysteresis import GripperHysteresis
 
 DEFAULT_ARM_STEPS_LENGTH = [0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.2]
@@ -111,8 +116,9 @@ class CommandShaper:
     was actually published.
     """
 
-    def __init__(self, ros_cfg, joint_dim=7, command_publish_mode='direct', log=None):
+    def __init__(self, ros_cfg, joint_dim=7, command_publish_mode='direct', log=None, angle_columns=()):
         self.log = log or BridgeLog()
+        self.angle_columns = tuple(angle_columns)
         step_lengths = ros_cfg.get('arm_steps_length', DEFAULT_ARM_STEPS_LENGTH)
 
         action_filter = ros_cfg.get('action_filter', {})
@@ -314,25 +320,32 @@ class CommandShaper:
         feedback for hysteresis). ``chunk`` supplies ``request_current_*``,
         ``request_measured_*`` and ``executed_steps``.
         """
+        cols = self.angle_columns
         clip_left, clip_right = self.clip_reference(command_left, command_right, current_left, current_right)
         if self.filter_enabled:
             if self.filtered_left is None or self.filtered_right is None:
                 self.filtered_left = command_left.copy()
                 self.filtered_right = command_right.copy()
-            self.filtered_left = self.filter_alpha * target_left + (1.0 - self.filter_alpha) * self.filtered_left
-            self.filtered_right = self.filter_alpha * target_right + (1.0 - self.filter_alpha) * self.filtered_right
+            self.filtered_left = wrap_angles(
+                self.filter_alpha * align_angles(target_left, self.filtered_left, cols)
+                + (1.0 - self.filter_alpha) * self.filtered_left, cols)
+            self.filtered_right = wrap_angles(
+                self.filter_alpha * align_angles(target_right, self.filtered_right, cols)
+                + (1.0 - self.filter_alpha) * self.filtered_right, cols)
             filtered_left = self.filtered_left.copy()
             filtered_right = self.filtered_right.copy()
-            small_left = np.abs(filtered_left - command_left) < self.filter_deadband
-            small_right = np.abs(filtered_right - command_right) < self.filter_deadband
+            small_left = np.abs(angle_delta(filtered_left, command_left, cols)) < self.filter_deadband
+            small_right = np.abs(angle_delta(filtered_right, command_right, cols)) < self.filter_deadband
             filtered_left[small_left] = command_left[small_left]
             filtered_right[small_right] = command_right[small_right]
         else:
             filtered_left = target_left
             filtered_right = target_right
         if self.delta_clip_enabled:
-            out_left = clip_joint_delta(clip_left, filtered_left, self.delta_clip_max)
-            out_right = clip_joint_delta(clip_right, filtered_right, self.delta_clip_max)
+            out_left = wrap_angles(clip_joint_delta(
+                clip_left, align_angles(filtered_left, clip_left, cols), self.delta_clip_max), cols)
+            out_right = wrap_angles(clip_joint_delta(
+                clip_right, align_angles(filtered_right, clip_right, cols), self.delta_clip_max), cols)
         else:
             out_left = filtered_left
             out_right = filtered_right
@@ -367,8 +380,12 @@ class CommandShaper:
                 self.threshold_close_value, self.threshold_open_value,
             )
         if self.command_deadband_enabled:
-            out_left, residual_left = apply_joint_delta_deadband(command_left, out_left, self.command_deadband_left)
-            out_right, residual_right = apply_joint_delta_deadband(command_right, out_right, self.command_deadband_right)
+            out_left, residual_left = apply_joint_delta_deadband(
+                command_left, align_angles(out_left, command_left, cols), self.command_deadband_left)
+            out_right, residual_right = apply_joint_delta_deadband(
+                command_right, align_angles(out_right, command_right, cols), self.command_deadband_right)
+            out_left = wrap_angles(out_left, cols)
+            out_right = wrap_angles(out_right, cols)
         else:
             residual_left = np.zeros_like(out_left, dtype=np.float32)
             residual_right = np.zeros_like(out_right, dtype=np.float32)
@@ -376,11 +393,13 @@ class CommandShaper:
         first_scale_applied = self.first_scale_enabled and chunk['executed_steps'] == 0
         if first_scale_applied:
             out_left, out_right = scale_action_delta_from_reference(
-                out_left, out_right,
+                align_angles(out_left, command_left, cols), align_angles(out_right, command_right, cols),
                 command_left, command_right,
                 self.first_scale_coefficient,
                 include_gripper=self.first_scale_include_gripper,
             )
+            out_left = wrap_angles(out_left, cols)
+            out_right = wrap_angles(out_right, cols)
         if self.override_enabled:
             out_left, out_right = override_arm_delta_from_initial_pose(
                 out_left, out_right,

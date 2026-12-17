@@ -36,6 +36,7 @@ from cobotmagic_deployment.common.chunk_pipeline import (
 from cobotmagic_deployment.common.chunk_scheduler import ChunkScheduler, PolicyRequestGate, stale_observations
 from cobotmagic_deployment.common.command_publisher import InterpolatedCommandPublisher, command_publish_settings
 from cobotmagic_deployment.common.command_shaper import CommandShaper, PolicyGripperInput, VelocityIntegrator
+from cobotmagic_deployment.common.eef_angles import angle_columns_for_action_mode, angle_delta
 from cobotmagic_deployment.common.ik_commander import EefIkCommander
 from cobotmagic_deployment.common.policy_client import AsyncPolicyClient
 from cobotmagic_deployment.common.policy_server_protocol import encode_jpeg
@@ -495,10 +496,14 @@ class DualArmPolicyBridge:
         self.v_max = float(clip.get('v_max', 0.2))
         self.w_max = float(clip.get('w_max', 0.6))
 
-        self.scheduler = ChunkScheduler(ros_cfg, self.rate_hz, self.log)
+        # EEF roll/pitch/yaw: filters work on continuous angles (no +-pi jumps).
+        self.angle_columns = angle_columns_for_action_mode(self.action_mode)
+        self.scheduler = ChunkScheduler(ros_cfg, self.rate_hz, self.log, angle_columns=self.angle_columns)
         self.request_gate = PolicyRequestGate(ros_cfg, self.scheduler.latency_fixed_steps, self.log)
-        self.pipeline = ChunkPipeline(ros_cfg, self.rate_hz, self.scheduler.overlap_steps, self.log)
-        self.shaper = CommandShaper(ros_cfg, len(self.name_list), self.command_publish_mode, self.log)
+        self.pipeline = ChunkPipeline(ros_cfg, self.rate_hz, self.scheduler.overlap_steps, self.log,
+                                      angle_columns=self.angle_columns)
+        self.shaper = CommandShaper(ros_cfg, len(self.name_list), self.command_publish_mode, self.log,
+                                    angle_columns=self.angle_columns)
         self.gripper_input = PolicyGripperInput(ros_cfg, self.log)
         self.integrator = VelocityIntegrator(1.0 / self.rate_hz / 4.0)
 
@@ -866,14 +871,18 @@ class DualArmPolicyBridge:
         target_right = shaped['target_right']
         clip_reference_left = shaped['clip_reference_left']
         clip_reference_right = shaped['clip_reference_right']
+        def diff(a, b):
+            return angle_delta(a, b, self.angle_columns)
+
         deltas = {
-            'raw_delta': (raw_left - command_left_before, raw_right - command_right_before),
-            'applied_delta': (target_left - command_left_before, target_right - command_right_before),
-            'reference_delta': (target_left - clip_reference_left, target_right - clip_reference_right),
-            'tracking_error_before': (command_left_before - publish_current_left,
-                                      command_right_before - publish_current_right),
-            'tracking_error_after': (target_left - publish_current_left, target_right - publish_current_right),
-            'clip_residual': (raw_left - shaped['clipped_left'], raw_right - shaped['clipped_right']),
+            'raw_delta': (diff(raw_left, command_left_before), diff(raw_right, command_right_before)),
+            'applied_delta': (diff(target_left, command_left_before), diff(target_right, command_right_before)),
+            'reference_delta': (diff(target_left, clip_reference_left), diff(target_right, clip_reference_right)),
+            'tracking_error_before': (diff(command_left_before, publish_current_left),
+                                      diff(command_right_before, publish_current_right)),
+            'tracking_error_after': (diff(target_left, publish_current_left),
+                                     diff(target_right, publish_current_right)),
+            'clip_residual': (diff(raw_left, shaped['clipped_left']), diff(raw_right, shaped['clipped_right'])),
         }
 
         ik_results = None
@@ -1020,9 +1029,12 @@ class DualArmPolicyBridge:
                 f'ik_{side}_position_error_m': '' if ik is None else f"{ik['position_error_m']:.6f}",
                 f'ik_{side}_orientation_error_rad': '' if ik is None else f"{ik['orientation_error_rad']:.6f}",
                 f'command_delta_deadband_residual_{side}': vector_to_json(residual[index]),
-                f'raw_vs_publish_norm_{side}': norm_first_six(raw[index] - publish_current[index]),
-                f'ensembled_vs_publish_norm_{side}': norm_first_six(ensembled[index] - publish_current[index]),
-                f'target_vs_publish_norm_{side}': norm_first_six(target[index] - publish_current[index]),
+                f'raw_vs_publish_norm_{side}': norm_first_six(
+                    angle_delta(raw[index], publish_current[index], self.angle_columns)),
+                f'ensembled_vs_publish_norm_{side}': norm_first_six(
+                    angle_delta(ensembled[index], publish_current[index], self.angle_columns)),
+                f'target_vs_publish_norm_{side}': norm_first_six(
+                    angle_delta(target[index], publish_current[index], self.angle_columns)),
                 f'command_delta_deadband_residual_norm_{side}': norm_first_six(residual[index]),
                 f'{side}_gripper_request_measured': fmt(request_measured[index][-1]),
                 f'{side}_gripper_request_policy': fmt(chunk[f'request_current_{side}'][-1]),

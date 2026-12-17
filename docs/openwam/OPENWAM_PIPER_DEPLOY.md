@@ -366,3 +366,42 @@ RoboDojo-Piper step30000 は実機で正常に動かなかったため、設定�
 サーバーは起動時に `model_*` を `normalization_stats.npy` と、`policy_gripper_input.mode` を
 checkpoint の `proprio_source` と照合し、合わなければモデル読み込み前に停止する。
 
+## 2026-12-17 EEFフィルタのrpy unwrap対策
+
+ブリッジのフィルタはこれまでroll/pitch/yawを普通の数値として平均・補間・差分していた。
+OpenWAMの出力はrollの約95%、yawの40〜79%が±π付近にあり、+3.14と−3.14を平均すると約0、
+つまり手先を約180°反転させた目標になる。現行configではこれらのフィルタはすべて無効なので、
+実機の過去の動作には影響していない。
+
+変更（`eef_absolute` のときのみ。関節モードは従来どおり）:
+- `common/eef_angles.py` を追加。unwrap／分枝合わせ／最短回転の差分／[-π, π)への wrap。
+- チャンク段（`action_chunk_lowpass`、`action_chunk_monotonic`、`action_chunk_smoothing`、
+  `chunk_interpolation`、`chunk_terminal_displacement_filter`）: 受信チャンクを時間方向にunwrapし、
+  現在指令に最も近い分枝へ揃えて加工、最後にwrapする。どの段も無効なら出力はビット単位で同一。
+- ステップ段: `temporal_ensemble` は重みが最大の候補の分枝で平均する。`action_filter`（EMAとdeadband）、
+  `delta_clip`、`command_delta_deadband`、`first_action_delta_scale` は基準姿勢の分枝で計算する。
+- action logの `*_delta`、`*_vs_publish_norm` も最短回転の差で記録する。
+
+検証:
+- `tests/test_eef_angles.py` 22件、全体で172件成功（2件skip）。ROS用Python 3.8でもブリッジのimportと
+  新テスト22件を確認。
+- 実機ログ7,835チャンクの再生（`scripts/replay_eef_angle_unwrap.py`、
+  結果 `logs/openwam_tracking_diagnosis/eef_angle_unwrap_replay.json`）。
+  元の目標から0.5rad以上ずれた行の数は次のとおり。修正後のチャンク段は最大でも0.42rad（monotonicの正当な軌道修正）。
+
+  | フィルタ | 修正前 | 修正後 |
+  | --- | --- | --- |
+  | lowpass | 4,135 | 0 |
+  | smoothing | 7,107 | 0 |
+  | monotonic | 1,810 | 0 |
+  | interpolation linear / adaptive | 2,065 / 6,193 | 0 / 0 |
+  | temporal_ensemble（半チャンク重複を仮定） | 6,485 | 0 |
+  | action_filter（α=0.5） | 5,273 | 19 |
+
+  action_filterの19行は、チャンク境界で目標が約1.4rad跳んだ箇所でのEMAの追従遅れで、wrapの問題ではない。
+
+限界: unwrap後もオイラー角のまま線形に混ぜる。小さい変化では回転の正しい補間（slerp）とほぼ一致するが
+（EMAで99%点0.0013rad）、約1rad以上離れた姿勢同士を混ぜると最大0.2rad程度ずれる（全404,672行中76行）。
+ジンバルロック（pitch≈±π/2）での破綻は再生データでは見られなかった。
+
+反映はブリッジ再起動のみ。サーバー変更なし。実機での動作確認は未実施。

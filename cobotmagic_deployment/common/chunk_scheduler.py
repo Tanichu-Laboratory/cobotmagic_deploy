@@ -24,9 +24,11 @@ def chunk_live_steps(chunk):
 
 
 class ChunkScheduler:
-    def __init__(self, ros_cfg, rate_hz, log=None):
+    def __init__(self, ros_cfg, rate_hz, log=None, angle_columns=()):
         self.log = log or BridgeLog()
         self.rate_hz = rate_hz
+        # EEF roll/pitch/yaw columns: the ensemble averages them on one 2*pi branch.
+        self.angle_columns = tuple(angle_columns)
         ensemble = ros_cfg.get('temporal_ensemble', {})
         self.ensemble_enabled = bool(ensemble.get('enabled', False))
         self.exp_decay = max(float(ensemble.get('exp_decay', 0.7)), 0.0)
@@ -139,6 +141,7 @@ class ChunkScheduler:
             self.exp_decay,
             self.max_candidate_age,
             self.min_action_index,
+            angle_columns=self.angle_columns,
         )
         if left is None or right is None:
             return None

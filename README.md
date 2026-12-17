@@ -483,6 +483,13 @@ OpenPIの学習、正規化統計、データ変換は外部リポジトリで�
 4. `eef_absolute` では `eef_ik` で関節指令へ変換
 5. `command_publish` に従ってpublish
 
+`eef_absolute` ではroll/pitch/yaw列を角度として扱います。受信チャンクは時間方向にunwrapし、
+現在指令に最も近い2πの分枝へ揃えてからチャンク加工を行い、最後に[-π, π)へ戻します。
+`temporal_ensemble`、`action_filter`、`delta_clip`、`command_delta_deadband`、
+`first_action_delta_scale`、`chunk_terminal_displacement_filter` も最短回転の差で計算するため、
+±πをまたいでも姿勢が反転しません（`cobotmagic_deployment/common/eef_angles.py`）。
+関節モードの挙動は変わりません。
+
 ### 基本・通信
 
 | 項目 | 内容 |

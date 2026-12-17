@@ -9,6 +9,8 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.signal import butter, savgol_filter, sosfiltfilt
 
+from cobotmagic_deployment.common.eef_angles import align_angles, wrap_angles
+
 
 # --- EEF pose conversions ---------------------------------------------------
 
@@ -642,7 +644,13 @@ def exponential_temporal_ensemble(
     decay,
     max_candidate_age,
     min_candidate_action_index=0,
+    angle_columns=(),
 ):
+    """Exponentially weighted average of the live chunks' actions for ``action_step``.
+
+    ``angle_columns`` (EEF roll/pitch/yaw) are averaged on the 2*pi branch of
+    the highest-weighted (newest) candidate and wrapped back to ``[-pi, pi)``.
+    """
     candidates = []
     for chunk in chunk_history:
         rel_step = action_step - chunk['start_step']
@@ -661,10 +669,12 @@ def exponential_temporal_ensemble(
 
     weights = np.asarray([item[0] for item in candidates], dtype=np.float32)
     weights = weights / max(float(weights.sum()), 1e-8)
+    reference = candidates[int(np.argmax(weights))]
     left = np.zeros_like(candidates[0][1], dtype=np.float32)
     right = np.zeros_like(candidates[0][2], dtype=np.float32)
     for weight, (_, left_candidate, right_candidate) in zip(weights, candidates):
-        left += weight * left_candidate
-        right += weight * right_candidate
-    return left, right, len(candidates), weights.tolist()
+        left += weight * align_angles(left_candidate, reference[1], angle_columns)
+        right += weight * align_angles(right_candidate, reference[2], angle_columns)
+    return (wrap_angles(left, angle_columns), wrap_angles(right, angle_columns),
+            len(candidates), weights.tolist())
 
