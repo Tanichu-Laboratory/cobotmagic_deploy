@@ -340,7 +340,9 @@ open_threshold_normalized を [0.90, 0.90] に変更。
 - 数値: `logs/openwam_tracking_diagnosis/vifailback_grip_input_replay_050031.json`、`vifailback_grip_fix_replay_050031.json`。
 
 反映はブリッジ再起動のみ（サーバー変更なし）。
-GM100/RoboDojoへ戻す場合は、閾値・`request_relative`・`policy_gripper_input` を旧値（コメント参照）に戻す。
+GM100/RoboDojoへ戻す場合は、閾値・`request_relative`・`policy_gripper_input` を旧値に戻す。
+旧値はconfigの `gripper_hysteresis` のコメントにある。GM100: 閉/開 [0.45]/[0.55]、`request_relative` 有効
+（margin 0.18/0.15、cap 0.82/0.90）、`policy_gripper_input.mode: measured`。
 実機の閉ループでの成功は未確認。
 
 ### 051918後: 右手が閉じずに上下往復する問題（閾値の再調整）
@@ -405,3 +407,23 @@ OpenWAMの出力はrollの約95%、yawの40〜79%が±π付近にあり、+3.14�
 ジンバルロック（pitch≈±π/2）での破綻は再生データでは見られなかった。
 
 反映はブリッジ再起動のみ。サーバー変更なし。実機での動作確認は未実施。
+
+## 2026-12-17 configの整理
+
+`config_openwam_piper.yaml` を処理の流れ（サーバー → ZMQ → 観測 → チャンク加工 → ステップ加工 →
+グリッパー → IK → 起動/終了 → ログ）の順に並べ替えた。キー名と値は変えていない。
+現在の構成で効かない項目、または変えると起動時にエラーになる項目を削除した:
+
+- `eef_ik` の旧ソルバー用: `max_iters`、`tolerance`、`position_weight`、`orientation_weight`、
+  `max_position_error_m`、`max_orientation_error_rad`、`solution_max_*`、`joint_regularization_weight`、
+  `clip_to_max_joint_delta`、`enabled`。微分IKは参照しない（`enabled: false` は起動時にエラー）。
+- `eef_ik.wrist_singularity_avoidance`: 微分IKと併用すると起動時にエラー。
+- `command_publish`: `eef_absolute` では常に `direct`。
+- `gripper_threshold`: `gripper_hysteresis` と同時に有効にすると起動時にエラー。
+- `openwam.gripper.action_open_normalized`: ヒステリシス使用中は既定値1.0以外だとサーバーが停止。
+- `use_robot_base`: 既定値false、台車なし。
+- `home_position` の旧初期姿勢コメントは `OPENWAM_GM100_INITIAL_POSE.md` へ移した。
+
+旧ソルバーやwrist guardへ戻す場合は、gitの履歴から該当キーを戻す。
+検証: ROS用Python 3.8でブリッジを新旧configから構築し、全部品の設定、IKの解（200件）、
+実ログ300チャンクの加工結果が一致。サーバーの `--mock --startup-test` 成功。テスト172件成功。

@@ -1,6 +1,10 @@
 # CobotMagic bridge config for X-VLA Agilex inference.
 policy_backend: "xvla"
+task_prompt: "flatten the cloth and then fold it, then place it to the right side of you"
 
+# =============================================================================
+# Policy server (restart the server after changes)
+# =============================================================================
 xvla:
   # Agilex checkpoints published by X-VLA:
   # - 2toINF/X-VLA-RoboTwin2: Agilex RoboTwin2 dual-arm tasks, domain_id=6
@@ -18,20 +22,45 @@ xvla:
   # The bridge sends the /puppet/end_pose_* pose as 20D EE6D proprio
   # (xvla_proprio); the server converts EE6D actions to xyz + euler + gripper.
 
-task_prompt: "flatten the cloth and then fold it, then place it to the right side of you"
+zmq:
+  socket_type: "req"
+  server_bind: "tcp://127.0.0.1:5555"
+  client_connect: "tcp://127.0.0.1:5555"
 
+# =============================================================================
+# ROS bridge (restart the bridge after changes)
+# =============================================================================
 ros:
-  image_type: "raw"
-  jpeg_quality: 80
-  rate_hz: 5
-  policy_response_timeout_sec: 5.0
-  max_joint_age_sec: 0.75
-  max_image_age_sec: 2.0
+  # --- Control loop ------------------------------------------------------------
   action_mode: "eef_absolute"
-  initial_action_skip_steps: 0
+  rate_hz: 5
   open_loop_steps: 8
+  initial_action_skip_steps: 0
   policy_request:
     when_live_chunk: "wait"
+  policy_response_timeout_sec: 5.0
+
+  # --- Observations ------------------------------------------------------------
+  topics:
+    img_front: "/camera_f/color/image_raw"
+    img_left: "/camera_l/color/image_raw"
+    img_right: "/camera_r/color/image_raw"
+    puppet_arm_left: "/puppet/joint_left"
+    puppet_arm_right: "/puppet/joint_right"
+    cmd_joint_left: "/master/joint_left"
+    cmd_joint_right: "/master/joint_right"
+    puppet_arm_left_pose: "/puppet/end_pose_left"
+    puppet_arm_right_pose: "/puppet/end_pose_right"
+    enable_flag: "/enable_flag"
+  image_type: "raw"
+  jpeg_quality: 80
+  max_joint_age_sec: 0.75
+  max_image_age_sec: 2.0
+  policy_gripper_input:
+    mode: "commanded"
+    hybrid_max_error: 0.025
+
+  # --- Chunk filters (on receipt, in this order) -------------------------------
   chunk_interpolation:
     enabled: false
     mode: "adaptive_delta"
@@ -42,27 +71,39 @@ ros:
     initial_bridge_enabled: false
     initial_bridge_max_factor: 4
     joint_threshold: [0.030, 0.086, 0.088, 0.049, 0.058, 0.058, 0.0043]
+
+  # --- Per-step shaping (in this order) ----------------------------------------
+  temporal_ensemble:
+    enabled: false
+    exp_decay: 0.4
+    max_history_chunks: 4
+    max_candidate_age: 3
+    min_action_index: 0
+    overlap_steps: 12
+    latency_compensation:
+      enabled: false
+      mode: "measured"
+      max_steps: 1
+  action_filter:
+    enabled: false
+    ema_alpha: 1.0
+    deadband: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   delta_clip:
     enabled: true
     reference: "current"
     max_delta: [0.006, 0.012, 0.012, 0.010, 0.010, 0.010, 1000.000]
-  command_delta_deadband:
-    enabled: false
-    left: [0.00025, 0.00050, 0.00100, 0.00075, 0.00100, 0.00075, 0.000]
-    right: [0.00050, 0.00050, 0.00150, 0.00100, 0.00150, 0.00100, 0.000]
   gripper_threshold:
     enabled: true
     close_threshold: [0.35, 0.35]
     open_threshold: [0.50, 0.50]
     close_value: [0.06558, 0.06558]
     open_value: [-0.00547, -0.00547]
-  policy_gripper_input:
-    mode: "commanded"
-    hybrid_max_error: 0.025
-  command_publish:
-    mode: "direct"
-    rate_hz: 5
-    interpolation: "linear"
+  command_delta_deadband:
+    enabled: false
+    left: [0.00025, 0.00050, 0.00100, 0.00075, 0.00100, 0.00075, 0.000]
+    right: [0.00050, 0.00050, 0.00150, 0.00100, 0.00150, 0.00100, 0.000]
+
+  # --- Output ------------------------------------------------------------------
   eef_ik:
     enabled: true
     urdf_path: "/workspace/project/X-VLA/evaluation/SoftFold-Agilex/Piper_ros_private-ros-noetic/src/piper_description/urdf/piper_description.urdf"
@@ -80,21 +121,22 @@ ros:
     max_joint_delta_rad: [0.12, 0.12, 0.12, 0.16, 0.16, 0.16]
     clip_to_max_joint_delta: true
     publish_on_failure: false
-  action_filter:
-    enabled: false
-    ema_alpha: 1.0
-    deadband: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-  temporal_ensemble:
-    enabled: false
-    exp_decay: 0.4
-    max_history_chunks: 4
-    max_candidate_age: 3
-    min_action_index: 0
-    overlap_steps: 12
-    latency_compensation:
-      enabled: false
-      mode: "measured"
-      max_steps: 1
+
+  # --- Robot lifecycle ---------------------------------------------------------
+  publish_enable_flag: true
+  home_position:
+    mode: "linear"
+    rate_hz: 200
+    num_steps: 200
+    settle: true
+    settle_tolerance: 0.04
+    settle_hold_sec: 0.5
+    settle_timeout_sec: 8.0
+    settle_rate_hz: 50
+    left: [-0.0010295446263626218, 0.30587080121040344, -0.393717885017395, 0.005400840658694506, 0.5136011838912964, 0.08619414269924164, -0.003028000006452203]
+    right: [0.07645199447870255, 0.3571706712245941, -0.38943028450012207, -0.07059866189956665, 0.5584428906440735, 0.015449974685907364, -0.0025159993674606085]
+
+  # --- Logging -----------------------------------------------------------------
   action_log:
     enabled: true
     dir: "logs/action_commands"
@@ -109,38 +151,3 @@ ros:
     dir: "/workspace/project/cobotmagic_datasets"
     format: "hdf5"
     save_images: true
-  topics:
-    img_front: "/camera_f/color/image_raw"
-    img_left: "/camera_l/color/image_raw"
-    img_right: "/camera_r/color/image_raw"
-    puppet_arm_left: "/puppet/joint_left"
-    puppet_arm_right: "/puppet/joint_right"
-    cmd_joint_left: "/master/joint_left"
-    cmd_joint_right: "/master/joint_right"
-    puppet_arm_left_pose: "/puppet/end_pose_left"
-    puppet_arm_right_pose: "/puppet/end_pose_right"
-    enable_flag: "/enable_flag"
-  publish_enable_flag: true
-  use_robot_base: false
-  robot_base_topics:
-    odom: "/odom_raw"
-    cmd_vel: "/cmd_vel"
-  clip:
-    v_max: 0.2
-    w_max: 0.6
-  home_position:
-    mode: "linear"
-    rate_hz: 200
-    num_steps: 200
-    settle: true
-    settle_tolerance: 0.04
-    settle_hold_sec: 0.5
-    settle_timeout_sec: 8.0
-    settle_rate_hz: 50
-    left: [-0.0010295446263626218, 0.30587080121040344, -0.393717885017395, 0.005400840658694506, 0.5136011838912964, 0.08619414269924164, -0.003028000006452203]
-    right: [0.07645199447870255, 0.3571706712245941, -0.38943028450012207, -0.07059866189956665, 0.5584428906440735, 0.015449974685907364, -0.0025159993674606085]
-
-zmq:
-  socket_type: "req"
-  server_bind: "tcp://127.0.0.1:5555"
-  client_connect: "tcp://127.0.0.1:5555"

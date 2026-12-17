@@ -1,6 +1,11 @@
-# ====== right-arm-only OpenVLA-OFT deployment ======
+# Right-arm-only OpenVLA-OFT deployment (bridge: ros_bridge_node_single_right.py).
+# Policy server: /workspace/project/openvla-oft/scripts/run_openvla_single_right_cobotmagic_server.py
 policy_backend: "openvla_single_right"
+task_prompt: "stack the three cubes"
 
+# =============================================================================
+# Policy server (restart the server after changes)
+# =============================================================================
 openvla:
   # Right-arm-only SFT LoRA run. These paths use the run root artifacts.
   base_checkpoint: "/workspace/project/openvla-oft/checkpoints/checkpoint_files/SFT_models/stack_three"
@@ -20,32 +25,46 @@ openvla:
   warmup: true
   warmup_image_hw: [480, 640]
 
-task_prompt: "stack the three cubes"
+zmq:
+  socket_type: "req"
+  server_bind: "tcp://127.0.0.1:5556"
+  client_connect: "tcp://127.0.0.1:5556"
 
+# =============================================================================
+# ROS bridge (restart the bridge after changes)
+# =============================================================================
 ros:
-  image_type: "raw"
-  jpeg_quality: 80
+  # --- Control loop ------------------------------------------------------------
   rate_hz: 5
-  policy_response_timeout_sec: 5.0
-  max_joint_age_sec: 0.75
-  max_image_age_sec: 2.0
   # joint_delta targets are reliable for the first action because they are
   # defined against the current state. Future chunk steps can act like repeated
   # velocity commands and caused R2 to drift negative, so deploy only idx0.
   open_loop_steps: 1
+  policy_response_timeout_sec: 5.0
 
+  # --- Observations ------------------------------------------------------------
+  topics:
+    img_front: "/camera_f/color/image_raw"
+    img_right: "/camera_r/color/image_raw"
+    puppet_arm_right: "/puppet/joint_right"
+    cmd_joint_right: "/master/joint_right"
+    enable_flag: "/enable_flag"
+  image_type: "raw"
+  jpeg_quality: 80
+  max_joint_age_sec: 0.75
+  max_image_age_sec: 2.0
   # Use measured state by default. Switch to "commanded" only if measured gripper
   # lag is confirmed to confuse the policy.
   policy_gripper_input:
     mode: "measured"   # measured, commanded, or hybrid
     hybrid_max_error: 0.025
 
+  # --- Per-step processing (single-arm bridge; in this order) ---------------
   joint_delta_reconstruction:
     # The single-arm SFT dataset trains joint_delta as action[t] - state[t].
     # For action_index > 0, reconstruct absolute targets from the live joint
     # state at publish time instead of the state captured at policy request time.
     enabled: true
-
   gripper_threshold:
     enabled: true
     # These are absolute right gripper targets after joint_delta is added back
@@ -55,19 +74,8 @@ ros:
     close_value: -0.0033
     open_value: 0.059
 
-  action_log:
-    enabled: true
-    dir: "logs/action_commands"
-    flush_every_rows: 1
-
-  topics:
-    img_front: "/camera_f/color/image_raw"
-    img_right: "/camera_r/color/image_raw"
-    puppet_arm_right: "/puppet/joint_right"
-    cmd_joint_right: "/master/joint_right"
-    enable_flag: "/enable_flag"
+  # --- Robot lifecycle ---------------------------------------------------------
   publish_enable_flag: true
-
   home_position:
     enabled: true
     mode: "linear"
@@ -78,7 +86,8 @@ ros:
     # /workspace/project/gr00t_datasets/stach_three_one_lerobot
     right: [0.29190113197784034, 0.6351278533740919, -0.514559550552952, 0.05553778032867276, 0.6563244516752205, -0.26894091305379964, -0.0013877550990567828]
 
-zmq:
-  socket_type: "req"
-  server_bind: "tcp://127.0.0.1:5556"
-  client_connect: "tcp://127.0.0.1:5556"
+  # --- Logging -----------------------------------------------------------------
+  action_log:
+    enabled: true
+    dir: "logs/action_commands"
+    flush_every_rows: 1

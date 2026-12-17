@@ -1,9 +1,13 @@
 # CobotMagic bridge config for DreamZero AgileX 3RGB inference.
 policy_backend: "dreamzero"
+task_prompt: "Use the right arm to pick up the orange cube and place it in the cup"
 
+# =============================================================================
+# Policy server (restart the server after changes)
+# =============================================================================
 dreamzero:
+  # Active: 10k merged weights. Alternative (11.5k, invalid episodes excluded):
   # model_path: "/workspace/project/dreamzero/checkpoints/xdof_square_stack_vifail_clean_invalid_excluded_agibot_flash_11500_merged"
-  # Previous 10k merged weights:
   model_path: "/workspace/project/dreamzero/checkpoints/xdof_square_stack_vifail_clean_agibot_flash_10k_merged"
   embodiment: "xdof"
   # DreamZero-Flash was fine-tuned with decoupled video/action noise and is
@@ -35,21 +39,72 @@ dreamzero:
   warmup_runs: 3
   warmup_image_hw: [480, 640]
 
-task_prompt: "Use the right arm to pick up the orange cube and place it in the cup"
+zmq:
+  socket_type: "req"
+  server_bind: "tcp://127.0.0.1:5555"
+  client_connect: "tcp://127.0.0.1:5555"
+  # Live task-prompt control (local only; separate from inference traffic).
+  prompt_control_bind: "tcp://127.0.0.1:5559"
+  prompt_control_connect: "tcp://127.0.0.1:5559"
 
+# =============================================================================
+# ROS bridge (restart the bridge after changes)
+# =============================================================================
 ros:
-  image_type: "raw"
-  jpeg_quality: 80
+  # --- Control loop ------------------------------------------------------------
+  action_mode: "absolute"
   # Default: consume the complete 24-anchor chunk at 15 Hz (1.6 s per chunk).
   rate_hz: 15
-  policy_response_timeout_sec: 60.0
-  max_joint_age_sec: 0.75
-  max_image_age_sec: 2.0
-  action_mode: "absolute"
-  initial_action_skip_steps: 0
   open_loop_steps: 24
+  initial_action_skip_steps: 0
   policy_request:
     when_live_chunk: "wait"
+  policy_response_timeout_sec: 60.0
+
+  # --- Observations ------------------------------------------------------------
+  topics:
+    img_front: "/camera_f/color/image_raw"
+    img_left: "/camera_l/color/image_raw"
+    img_right: "/camera_r/color/image_raw"
+    puppet_arm_left: "/puppet/joint_left"
+    puppet_arm_right: "/puppet/joint_right"
+    cmd_joint_left: "/master/joint_left"
+    cmd_joint_right: "/master/joint_right"
+    enable_flag: "/enable_flag"
+  image_type: "raw"
+  jpeg_quality: 80
+  max_joint_age_sec: 0.75
+  max_image_age_sec: 2.0
+  policy_gripper_input:
+    mode: "measured"
+    hybrid_max_error: 0.025
+
+  # --- Chunk filters (on receipt, in this order) -------------------------------
+  action_chunk_lowpass:
+    # Inspect the complete 24-anchor chunk at its actual 15 Hz consumption
+    # timebase. Sixth order gives a steeper stop band while zero-phase
+    # filtering and endpoint correction preserve timing and final targets.
+    enabled: true
+    sample_rate_hz: 15
+    cutoff_hz: 1.2
+    order: 6
+    preserve_endpoints: true
+    include_gripper: false
+  action_chunk_monotonic:
+    # Project both arms (75% strength) onto each joint's start-to-end direction.
+    # This suppresses chunk-internal reversals while preserving the exact endpoint.
+    enabled: true
+    arms: ["left", "right"]
+    strength: 0.75
+    min_terminal_delta: 0.0001
+    include_gripper: false
+  action_chunk_smoothing:
+    # Boundary bridging plus high-rate linear publish replaces whole-chunk
+    # spline/Savitzky-Golay smoothing and avoids spline overshoot.
+    enabled: false
+    upsample_factor: 2
+    window_length: 21
+    polyorder: 3
   chunk_interpolation:
     # Keep all 24 model anchors. Only bridge the measured chunk boundary.
     enabled: true
@@ -63,10 +118,43 @@ ros:
     # Conservative boundary thresholds retained from the strengthened
     # anti-vibration profile (25% below the former 15 Hz defaults).
     joint_threshold: [0.0075, 0.0150, 0.0150, 0.01125, 0.01125, 0.01125, 1000.000]
+  chunk_terminal_displacement_filter:
+    enabled: false
+    left_threshold: [0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.0]
+    right_threshold: [0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.0]
+
+  # --- Per-step shaping (in this order) ----------------------------------------
+  temporal_ensemble:
+    enabled: false
+    exp_decay: 0.4
+    max_history_chunks: 4
+    max_candidate_age: 3
+    min_action_index: 0
+    overlap_steps: 12
+    latency_compensation:
+      enabled: false
+      mode: "measured"
+      max_steps: 1
+  action_filter:
+    enabled: false
+    ema_alpha: 1.0
+    deadband: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   delta_clip:
     enabled: false
     reference: "command"
     max_delta: [0.006, 0.012, 0.012, 0.010, 0.010, 0.010, 1000.000]
+  gripper_delta_scale:
+    enabled: false
+    left_gain: 1.0
+    right_gain: 1.0
+    clip_min: [-0.01, -0.01]
+    clip_max: [0.07, 0.07]
+  gripper_threshold:
+    enabled: false
+    close_threshold: [0.35, 0.35]
+    open_threshold: [0.50, 0.50]
+    close_value: [0.06558, 0.06558]
+    open_value: [-0.00547, -0.00547]
   command_delta_deadband:
     enabled: false
     left: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
@@ -81,72 +169,34 @@ ros:
     enabled: true
     arms: ["right"]  # ["left"], ["right"], or ["left", "right"]
     include_gripper: false
-  chunk_terminal_displacement_filter:
-    enabled: false
-    left_threshold: [0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.0]
-    right_threshold: [0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.0]
-  gripper_threshold:
-    enabled: false
-    close_threshold: [0.35, 0.35]
-    open_threshold: [0.50, 0.50]
-    close_value: [0.06558, 0.06558]
-    open_value: [-0.00547, -0.00547]
-  gripper_delta_scale:
-    enabled: false
-    left_gain: 1.0
-    right_gain: 1.0
-    clip_min: [-0.01, -0.01]
-    clip_max: [0.07, 0.07]
-  policy_gripper_input:
-    mode: "measured"
-    hybrid_max_error: 0.025
+
+  # --- Output ------------------------------------------------------------------
   command_publish:
     # Retain five linear publish substeps per 15 Hz policy anchor.
     mode: "interpolated"
     rate_hz: 75
     interpolation: "linear"
-  eef_ik:
-    enabled: false
-  action_filter:
-    enabled: false
-    ema_alpha: 1.0
-    deadband: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-  action_chunk_smoothing:
-    # Boundary bridging plus high-rate linear publish replaces whole-chunk
-    # spline/Savitzky-Golay smoothing and avoids spline overshoot.
-    enabled: false
-    upsample_factor: 2
-    window_length: 21
-    polyorder: 3
-  action_chunk_lowpass:
-    # Inspect the complete 24-anchor chunk at its actual 15 Hz consumption
-    # timebase. Sixth order gives a steeper stop band while zero-phase
-    # filtering and endpoint correction preserve timing and final targets.
-    enabled: true
-    sample_rate_hz: 15
-    cutoff_hz: 1.2
-    order: 6
-    preserve_endpoints: true
-    include_gripper: false
-  action_chunk_monotonic:
-    # Fully project both arms onto each joint's start-to-end direction. This
-    # removes chunk-internal reversals while preserving the exact endpoint.
-    enabled: true
-    arms: ["left", "right"]
-    strength: 0.75
-    min_terminal_delta: 0.0001
-    include_gripper: false
-  temporal_ensemble:
-    enabled: false
-    exp_decay: 0.4
-    max_history_chunks: 4
-    max_candidate_age: 3
-    min_action_index: 0
-    overlap_steps: 12
-    latency_compensation:
-      enabled: false
-      mode: "measured"
-      max_steps: 1
+
+  # --- Robot lifecycle ---------------------------------------------------------
+  publish_enable_flag: true
+  home_position:
+    mode: "linear"
+    rate_hz: 200
+    num_steps: 200
+    settle: true
+    settle_tolerance: 0.04
+    settle_hold_sec: 0.5
+    settle_timeout_sec: 8.0
+    settle_rate_hz: 50
+    # Earlier home poses (left/right pairs):
+    # left: [-0.0010295446263626218, 0.30587080121040344, -0.393717885017395, 0.005400840658694506, 0.5136011838912964, 0.08619414269924164, -0.003028000006452203]
+    # right: [0.07645199447870255, 0.3571706712245941, -0.38943028450012207, -0.07059866189956665, 0.5584428906440735, 0.015449974685907364, -0.0025159993674606085]
+    # left: [-0.5124175000000001, 1.043203532, -0.751121196, -0.13866235600000001, 0.503119848, 0.12407917200000002, -0.0026]
+    # right: [0.42188314, 1.019130812, -0.8032613120000001, 0.305932872, 0.691898816, -0.346385508, -0.0024]
+    left: [-0.46245788400000004, 0.5703315800000001, -0.5745704720000001, -0.14905898, 0.6524928200000001, 0.153664196, -0.0035]
+    right: [0.546904288, 0.6532429120000001, -0.62266358, 0.18220258000000003, 0.708522948, -0.31366056400000003, -0.0019]
+
+  # --- Logging -----------------------------------------------------------------
   action_log:
     enabled: true
     dir: "logs/action_commands"
@@ -161,43 +211,3 @@ ros:
     dir: "/workspace/project/cobotmagic_datasets"
     format: "hdf5"
     save_images: true
-  topics:
-    img_front: "/camera_f/color/image_raw"
-    img_left: "/camera_l/color/image_raw"
-    img_right: "/camera_r/color/image_raw"
-    puppet_arm_left: "/puppet/joint_left"
-    puppet_arm_right: "/puppet/joint_right"
-    cmd_joint_left: "/master/joint_left"
-    cmd_joint_right: "/master/joint_right"
-    enable_flag: "/enable_flag"
-  publish_enable_flag: true
-  use_robot_base: false
-  robot_base_topics:
-    odom: "/odom_raw"
-    cmd_vel: "/cmd_vel"
-  clip:
-    v_max: 0.2
-    w_max: 0.6
-  home_position:
-    mode: "linear"
-    rate_hz: 200
-    num_steps: 200
-    settle: true
-    settle_tolerance: 0.04
-    settle_hold_sec: 0.5
-    settle_timeout_sec: 8.0
-    settle_rate_hz: 50
-    # left: [-0.0010295446263626218, 0.30587080121040344, -0.393717885017395, 0.005400840658694506, 0.5136011838912964, 0.08619414269924164, -0.003028000006452203]
-    # right: [0.07645199447870255, 0.3571706712245941, -0.38943028450012207, -0.07059866189956665, 0.5584428906440735, 0.015449974685907364, -0.0025159993674606085]
-    # left: [-0.5124175000000001, 1.043203532, -0.751121196, -0.13866235600000001, 0.503119848, 0.12407917200000002, -0.0026]
-    # right: [0.42188314, 1.019130812, -0.8032613120000001, 0.305932872, 0.691898816, -0.346385508, -0.0024]
-    left: [-0.46245788400000004, 0.5703315800000001, -0.5745704720000001, -0.14905898, 0.6524928200000001, 0.153664196, -0.0035]
-    right: [0.546904288, 0.6532429120000001, -0.62266358, 0.18220258000000003, 0.708522948, -0.31366056400000003, -0.0019]
-
-zmq:
-  socket_type: "req"
-  server_bind: "tcp://127.0.0.1:5555"
-  client_connect: "tcp://127.0.0.1:5555"
-  # Live task-prompt control (local only; separate from inference traffic).
-  prompt_control_bind: "tcp://127.0.0.1:5559"
-  prompt_control_connect: "tcp://127.0.0.1:5559"

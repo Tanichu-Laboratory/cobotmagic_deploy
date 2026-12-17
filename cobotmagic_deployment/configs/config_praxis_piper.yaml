@@ -20,6 +20,10 @@ policy_backend: praxis
 # Sent to the text encoder verbatim. Use the wording of a ViFailback training task
 # (meta.json of the fine-tune data: no closing period).
 task_prompt: "Pick up the object from the table and place it in the black box on the left"
+
+# =============================================================================
+# Policy server (restart the server after changes)
+# =============================================================================
 praxis:
   repo_path: /workspace/project/praxis-1-oss
   # LoRA folded into praxis-1-yam by cobotmagic_deployment/tools/merge_praxis_lora.py.
@@ -68,26 +72,58 @@ praxis:
       right: [0.300, -0.300, 0.361]
     grip_full_open: 0.0992
 
+zmq:
+  socket_type: req
+  server_bind: tcp://127.0.0.1:5558
+  client_connect: tcp://127.0.0.1:5558
+
+# =============================================================================
+# ROS bridge (restart the bridge after changes)
+# =============================================================================
 ros:
-  image_type: raw
-  jpeg_quality: 95
+  # --- Control loop ------------------------------------------------------------
+  action_mode: eef_absolute
   # The model's command rows are 15 Hz (the training rate). A lower rate plays
   # the same targets slower (safer for the first trials).
   rate_hz: 15
-  policy_response_timeout_sec: 60.0
-  max_joint_age_sec: 0.75
-  max_image_age_sec: 2.0
-  action_mode: eef_absolute
-  initial_action_skip_steps: 0
   # A depth-0 chunk has 21 rows (1.4 s at 15 Hz); the server sends all of them.
   open_loop_steps: 21
+  initial_action_skip_steps: 0
   policy_request:
     when_live_chunk: wait
+  policy_response_timeout_sec: 60.0
+
+  # --- Observations ------------------------------------------------------------
+  topics:
+    img_front: /camera_f/color/image_raw
+    img_left: /camera_l/color/image_raw
+    img_right: /camera_r/color/image_raw
+    puppet_arm_left: /puppet/joint_left
+    puppet_arm_right: /puppet/joint_right
+    cmd_joint_left: /master/joint_left
+    cmd_joint_right: /master/joint_right
+    puppet_arm_left_pose: /puppet/end_pose_left
+    puppet_arm_right_pose: /puppet/end_pose_right
+    enable_flag: /enable_flag
+  image_type: raw
+  jpeg_quality: 95
+  max_joint_age_sec: 0.75
+  max_image_age_sec: 2.0
+  policy_gripper_input:
+    # Praxis proprio = ViFailback observation.state gripper (measured).
+    mode: measured
+    apply_to_eef: true
+
+  # --- Chunk filters (on receipt, in this order) -------------------------------
   chunk_interpolation:
     enabled: false
-  delta_clip:
+
+  # --- Per-step shaping (in this order) ----------------------------------------
+  temporal_ensemble:
     enabled: false
-  gripper_threshold:
+  action_filter:
+    enabled: false
+  delta_clip:
     enabled: false
   gripper_hysteresis:
     enabled: true
@@ -101,16 +137,10 @@ ros:
     confirm_steps: 2
     closed: [0.0, 0.0]
     open: [0.06558, 0.06558]
-  policy_gripper_input:
-    # Praxis proprio = ViFailback observation.state gripper (measured).
-    mode: measured
-    apply_to_eef: true
-  command_publish:
-    mode: direct
-    rate_hz: 15
-    interpolation: linear
+
+  # --- Output ------------------------------------------------------------------
   eef_ik:
-    enabled: true
+    enabled: true  # Checked by the Praxis server at startup.
     solver: differential
     differential:
       control_period_sec: 0.0667  # 1 / rate_hz
@@ -128,46 +158,11 @@ ros:
     urdf_path: /workspace/cobotmagic_deploy/cobotmagic_deployment/assets/piper_description_cobotmagic_joint5_pitch0.urdf
     base_link: base_link
     tip_link: link6
-    max_iters: 80
-    tolerance: 0.0001
-    position_weight: 1.0
-    orientation_weight: 0.25
-    max_position_error_m: 0.04
-    max_orientation_error_rad: 0.8
-    solution_max_position_error_m: 0.005
-    solution_max_orientation_error_rad: 0.05
-    joint_regularization_weight: 0.0
     max_joint_delta_rad: [0.18, 0.18, 0.18, 0.24, 0.24, 0.24]
-    clip_to_max_joint_delta: true
     publish_on_failure: false
-    wrist_singularity_avoidance:
-      enabled: false
-  action_filter:
-    enabled: false
-  temporal_ensemble:
-    enabled: false
-  action_log:
-    enabled: true
-    dir: logs/action_commands
-    flush_every_rows: 1
-    rich:
-      enabled: true
-      save_request_images: true
-      save_action_chunks: true
-      request_snapshot_every_n: 1
-  topics:
-    img_front: /camera_f/color/image_raw
-    img_left: /camera_l/color/image_raw
-    img_right: /camera_r/color/image_raw
-    puppet_arm_left: /puppet/joint_left
-    puppet_arm_right: /puppet/joint_right
-    cmd_joint_left: /master/joint_left
-    cmd_joint_right: /master/joint_right
-    puppet_arm_left_pose: /puppet/end_pose_left
-    puppet_arm_right_pose: /puppet/end_pose_right
-    enable_flag: /enable_flag
+
+  # --- Robot lifecycle ---------------------------------------------------------
   publish_enable_flag: true
-  use_robot_base: false
   home_position:
     # Median episode start of the fine-tune's ViFailback successes
     # (observation.state frame 0, 269 episodes). NOT yet checked on this robot:
@@ -193,7 +188,13 @@ ros:
     hold_rate_hz: 50
     publish_enable_false: true
 
-zmq:
-  socket_type: req
-  server_bind: tcp://127.0.0.1:5558
-  client_connect: tcp://127.0.0.1:5558
+  # --- Logging -----------------------------------------------------------------
+  action_log:
+    enabled: true
+    dir: logs/action_commands
+    flush_every_rows: 1
+    rich:
+      enabled: true
+      save_request_images: true
+      save_action_chunks: true
+      request_snapshot_every_n: 1
