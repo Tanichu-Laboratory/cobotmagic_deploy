@@ -143,7 +143,7 @@ ros:
     enabled: true  # Checked by the Praxis server at startup.
     solver: differential
     differential:
-      control_period_sec: 0.0667  # 1 / rate_hz
+      control_period_sec: 0.06666667  # 1 / rate_hz (15 Hz); the bridge requires a 1e-6 match
       max_velocity_rad_s: [0.6, 0.6, 0.6, 0.8, 0.8, 0.8]
       max_acceleration_rad_s2: [3.0, 3.0, 3.0, 4.0, 4.0, 4.0]
       iterations: 8
