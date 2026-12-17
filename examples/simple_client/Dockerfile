@@ -7,7 +7,7 @@
 # docker run --rm -it --network=host -v .:/app simple_client /bin/bash
 
 FROM python:3.7-slim
-COPY --from=ghcr.io/astral-sh/uv:0.5.1 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.4 /uv /uvx /bin/
 
 WORKDIR /app
 

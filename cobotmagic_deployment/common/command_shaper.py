@@ -44,6 +44,9 @@ class PolicyGripperInput:
             mode = 'measured'
         self.mode = mode
         self.hybrid_max_error = max(float(cfg.get('hybrid_max_error', 0.025)), 0.0)
+        # EEF backends read the gripper from current_eef_*; opt in so they see
+        # the chosen value too (e.g. OpenWAM proprio_source=previous_action_eef).
+        self.apply_to_eef = bool(cfg.get('apply_to_eef', False))
 
     def _choose(self, measured, commanded):
         if commanded is None or self.mode == 'measured':
@@ -75,6 +78,7 @@ class PolicyGripperInput:
             'right_policy': float(policy_right[-1]),
             'left_commanded': commanded_left,
             'right_commanded': commanded_right,
+            'apply_to_eef': self.apply_to_eef,
         }
         return policy_left, policy_right, info
 

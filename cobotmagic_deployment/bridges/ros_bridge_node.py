@@ -15,6 +15,7 @@ ROS-independent modules under ``cobotmagic_deployment.common`` that
 
 import argparse
 import json
+import os
 import threading
 import time
 
@@ -28,7 +29,7 @@ from cobotmagic_deployment.bridges.action_logging import (
 from cobotmagic_deployment.common.action_processing import (
     eef_pose_and_gripper_to_command, eef_pose_and_gripper_to_ee6d, step_towards,
 )
-from cobotmagic_deployment.common.bridge_log import BridgeLog
+from cobotmagic_deployment.common.bridge_log import BridgeLog, cache_rosout_topics_param
 from cobotmagic_deployment.common.chunk_pipeline import (
     ChunkPipeline, ChunkRejected, InvalidPolicyResponse, parse_action_response,
 )
@@ -639,6 +640,7 @@ class DualArmPolicyBridge:
 
         header = {
             'task_prompt': pkt['task_prompt'],
+            'client_pid': os.getpid(),
             'episode_start': self.scheduler.request_id == 0,
             'jleft': policy_left.tolist(),
             'jright': policy_right.tolist(),
@@ -651,6 +653,10 @@ class DualArmPolicyBridge:
         for key in ('xvla_proprio', 'current_eef_left', 'current_eef_right'):
             if pkt.get(key) is not None:
                 header[key] = pkt[key]
+        if self.gripper_input.apply_to_eef:
+            for key, policy in (('current_eef_left', policy_left), ('current_eef_right', policy_right)):
+                if header.get(key) is not None:
+                    header[key] = list(header[key][:-1]) + [float(policy[-1])]
         if self.use_base and pkt['odom'] is not None:
             header['odom'] = pkt['odom']
 
@@ -1120,6 +1126,7 @@ def main():
     with open(args.config, 'r', encoding='utf-8') as f:
         cfg = yaml.safe_load(f)
     rospy.init_node('cobotmagic_policy_bridge_node')
+    cache_rosout_topics_param()
     DualArmPolicyBridge(cfg).run()
 
 

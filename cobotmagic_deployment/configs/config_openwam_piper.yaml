@@ -1,16 +1,38 @@
-# OpenWAM Alpha, RoboDojo REAL dual Piper (not Piper-X or simulation).
+# OpenWAM ViFailback step67840, REAL dual Piper (not Piper-X or simulation).
+# The RoboDojo-Piper step30000 checkpoint was retired (20261009: misbehaved on the robot).
+#
+# --- Run commands ---
+# 1) Policy server (terminal 1). Wait for "READY" in the log (~2 min model load).
+#    Does not publish to ROS. Restart after changing openwam.*.
+#   cd /workspace/cobotmagic_deploy
+#   bash scripts/serve_openwam_piper.sh
+#
+# 2) ROS bridge (terminal 2, after READY). Moves the real robot: enables the
+#    arms, homes them, then publishes /master/joint_*. Keep E-stop at hand.
+#    Restart after changing ros.*. Stop with Ctrl+C (not Ctrl+Z).
+#   cd /workspace/cobotmagic_deploy
+#   source /opt/ros/noetic/setup.bash
+#   conda activate aloha
+#   source scripts/env_openwam_piper.sh  # ROS_MASTER_URI / ROS_IP
+#   python -m cobotmagic_deployment.bridges.ros_bridge_node \
+#     --config cobotmagic_deployment/configs/config_openwam_piper.yaml
 policy_backend: openwam
-task_prompt: "put the cube into the box"
+task_prompt: "place the green cube on the white cube"
 openwam:
   repo_path: /workspace/project/OpenWAM
-  checkpoint_path: /workspace/project/OpenWAM/assets/openwam_ckpt/openwam_alpha/OpenWAM-Alpha-Real-RoboDojo-Piper
-  checkpoint_name: checkpoint_step_30000.safetensors
-  # checkpoint_path: /workspace/dataset/checkpoints/gm100_openwam_step96000
-  # checkpoint_name: checkpoint_step_96000.safetensors
-  device: cuda:0
+  checkpoint_path: /workspace/dataset/checkpoints/vifailback_openwam_step67840
+  checkpoint_name: checkpoint_step_67840.safetensors
+  device: cuda:1
   denoise_steps: 10
   compile: false
   warmup: true
+  video_output:
+    # Save each predicted video chunk (VAE decode) as mp4; adds decode latency.
+    enabled: false
+    # Relative to the server cwd: <dir>/<server start>/trial_NNN_pid<bridge pid>/
+    # with chunk_*.mp4 plus trial.mp4 (all chunks so far joined; rebuilt after every chunk).
+    dir: logs/openwam_videos
+    fps: null  # null = 30 Hz source / checkpoint video_stride (7.5 for ViFailback).
   gripper:
     # User-provided endpoints; confirm measured travel on the physical robot.
     sensor_tolerance: 0.005  # Physical gripper units; permits measured closed-end undershoot.
@@ -19,6 +41,11 @@ openwam:
     # No output gain: bridge hysteresis consumes the original normalized opening.
     # Measured input normalization still uses the physical endpoints above.
     action_open_normalized: 1.0
+    # Gripper units in the checkpoint's training data (code default [0,1]).
+    # ViFailback trains on raw values; full open = observation.state max 0.0992.
+    # The server rejects values inconsistent with normalization_stats.npy.
+    model_closed: [0.0, 0.0]
+    model_open: [0.0992, 0.0992]
 
 ros:
   image_type: raw
@@ -41,26 +68,30 @@ ros:
     enabled: false
   gripper_hysteresis:
     enabled: true
-    # Original model [0,1] opening, without the former /0.75 gain.
-    # Mid-band retains the previous state; confirm two published steps.
-    # GM100 closed-home run 20260924_063643: left opening plateau ~0.58-0.66,
-    # closed/idle output ~0.00-0.08. Preserve a dead band and two-step confirmation.
-    # Previous open-home thresholds: close [0.80, 0.75], open [0.86, 0.82].
-    close_threshold_normalized: [0.45, 0.45]
-    open_threshold_normalized: [0.55, 0.55]
-    # Thresholds follow the observation used for inference, fixed within a chunk.
-    # Closed request: 0.45/0.55; fully open request: 0.82/0.90.
+    # ViFailback step67840 (20260930): training openings are bimodal, closed <0.08
+    # and open 0.2-0.8 (median ~0.47, full open only 2-3%); release outputs are
+    # 0.49-0.65 and holding outputs <=0.15 with commanded gripper input (see
+    # logs/openwam_tracking_diagnosis/vifailback_grip_input_replay_050031.json).
+    # Open snaps to full 0.06558 because a linear 0.5-0.65 is near cube width.
+    # Previous GM100 values: close/open [0.45]/[0.55] with request_relative
+    # (margins 0.18/0.15, caps 0.82/0.90), which raised open to 0.70 while holding.
+    # Run 051918: right-arm grasp outputs plateau at 0.14-0.29 (independent of
+    # the open-state input 0.47-1.0), so close 0.10 never fired and the arm
+    # lifted open. 0.35 closes all 8 grasp chunks within +0.2-1.5 cm of the low
+    # point; open 0.45 still passes observed releases 0.49-0.74 (margin 0.04).
+    # Previous ViFailback values: close/open [0.10]/[0.30].
+    close_threshold_normalized: [0.35, 0.35]
+    open_threshold_normalized: [0.45, 0.45]
     request_relative:
-      enabled: true
-      close_margin_normalized: 0.18
-      open_margin_normalized: 0.15
-      max_close_threshold_normalized: 0.82
-      max_open_threshold_normalized: 0.90
+      enabled: false
     confirm_steps: 2
     closed: [0.0, 0.0]
     open: [0.06558, 0.06558]
   policy_gripper_input:
-    mode: measured
+    # Checkpoint proprio_source=previous_action_eef: feed the last PUBLISHED
+    # gripper (0 while holding) instead of the measured object width (~0.55).
+    mode: commanded
+    apply_to_eef: true
   command_publish:
     mode: direct
     rate_hz: 5
@@ -143,7 +174,6 @@ ros:
   publish_enable_flag: true
   use_robot_base: false
   home_position:
-    # GM100: observed frame 0, task_00110/episode_000026.
     # Nearest valid recorded start to task-balanced median (106 tasks / 15982 episodes).
     # Native observation.state.arm.position + effector.position; no IK sign conversion.
     mode: linear

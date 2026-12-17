@@ -1,0 +1,199 @@
+# Praxis-1 YAM + ViFailback LoRA (step 1280), REAL dual Piper (CobotMagic), EEF/IK.
+# Deployment notes: docs/praxis/PRAXIS_PIPER_DEPLOY.md
+#
+# --- Run commands ---
+# 1) Policy server (terminal 1). Wait for "READY" in the log. Needs one GPU with
+#    ~80 GB free (bf16). Does not publish to ROS. Restart after changing praxis.*.
+#   cd /workspace/cobotmagic_deploy
+#   bash scripts/serve_praxis_piper.sh            # --device cuda:N to pick a GPU
+#
+# 2) ROS bridge (terminal 2, after READY). Moves the real robot: enables the
+#    arms, homes them, then publishes /master/joint_*. Keep E-stop at hand.
+#    Restart after changing ros.*. Stop with Ctrl+C (not Ctrl+Z).
+#   cd /workspace/cobotmagic_deploy
+#   source /opt/ros/noetic/setup.bash
+#   conda activate aloha
+#   source scripts/env_openwam_piper.sh  # ROS_MASTER_URI / ROS_IP
+#   python -m cobotmagic_deployment.bridges.ros_bridge_node \
+#     --config cobotmagic_deployment/configs/config_praxis_piper.yaml
+policy_backend: praxis
+# Sent to the text encoder verbatim. Use the wording of a ViFailback training task
+# (meta.json of the fine-tune data: no closing period).
+task_prompt: "Pick up the object from the table and place it in the black box on the left"
+praxis:
+  repo_path: /workspace/project/praxis-1-oss
+  # LoRA folded into praxis-1-yam by cobotmagic_deployment/tools/merge_praxis_lora.py.
+  checkpoint_path: /workspace/dataset/checkpoints/praxis-1-yam_vifailback_step001280_merged
+  vae_weights: /workspace/dataset/checkpoints/praxis_deps/Wan2.2_VAE.pth
+  text_encoder: /workspace/dataset/checkpoints/praxis_deps/Qwen3.5-2B
+  device: cuda:0
+  # null = the checkpoint's backend (flash; SM120 falls back to Triton).
+  decoder_attention_backend: null
+  encoder_attention_backend: null
+  compile_cache_dir: /workspace/.cache/praxis
+  warmup: true
+  warmup_calls: 2
+  log_every_request: true
+  # Upstream configs/serve_yam.yaml (recommended for praxis-1-yam).
+  sampler:
+    num_steps: 2
+    cfg_scale: 1.0
+    cfg_video_scale: 1.0
+    cfg_batched: false
+    layout: window_joint
+    t_shift: 1.0
+    solver: euler
+    action_steps: null
+  session:
+    seed: 0                 # chunk k of a session samples with seed + k
+    # 0 = context-free: each request is a depth-0 window (21 rows at 15 Hz).
+    # The bridge does not send the executed frame stack that context needs.
+    max_context_chunks: 0
+    skip_video_decoder: true
+  gripper:
+    # Physical CobotMagic endpoints (same as the OpenWAM ViFailback deployment).
+    sensor_tolerance: 0.005
+    closed: [0.0, 0.0]
+    open: [0.06558, 0.06558]
+    # ViFailback observation.state units mapped to the physical endpoints;
+    # rig grip = 1 - opening / 0.0992 (0 = open, 1 = closed).
+    model_closed: [0.0, 0.0]
+    model_open: [0.0992, 0.0992]
+  # Recovered from the fine-tune data (common/praxis_piper.py); do not change
+  # unless the training conversion (ft/vfb/vfb_map.py) says otherwise.
+  rig_frame:
+    tcp_offset_m: 0.117
+    mounts_m:
+      left: [0.300, 0.300, 0.361]
+      right: [0.300, -0.300, 0.361]
+    grip_full_open: 0.0992
+
+ros:
+  image_type: raw
+  jpeg_quality: 95
+  # The model's command rows are 15 Hz (the training rate). A lower rate plays
+  # the same targets slower (safer for the first trials).
+  rate_hz: 15
+  policy_response_timeout_sec: 60.0
+  max_joint_age_sec: 0.75
+  max_image_age_sec: 2.0
+  action_mode: eef_absolute
+  initial_action_skip_steps: 0
+  # A depth-0 chunk has 21 rows (1.4 s at 15 Hz); the server sends all of them.
+  open_loop_steps: 21
+  policy_request:
+    when_live_chunk: wait
+  chunk_interpolation:
+    enabled: false
+  delta_clip:
+    enabled: false
+  gripper_threshold:
+    enabled: false
+  gripper_hysteresis:
+    enabled: true
+    # Normalized opening (0 closed, 1 = 0.06558 open). ViFailback fine-tune data:
+    # 34% of rows fully closed, open rows spread over 0.3-0.8. Initial values;
+    # tune from logs/action_commands on the robot.
+    close_threshold_normalized: [0.20, 0.20]
+    open_threshold_normalized: [0.30, 0.30]
+    request_relative:
+      enabled: false
+    confirm_steps: 2
+    closed: [0.0, 0.0]
+    open: [0.06558, 0.06558]
+  policy_gripper_input:
+    # Praxis proprio = ViFailback observation.state gripper (measured).
+    mode: measured
+    apply_to_eef: true
+  command_publish:
+    mode: direct
+    rate_hz: 15
+    interpolation: linear
+  eef_ik:
+    enabled: true
+    solver: differential
+    differential:
+      control_period_sec: 0.0667  # 1 / rate_hz
+      max_velocity_rad_s: [0.6, 0.6, 0.6, 0.8, 0.8, 0.8]
+      max_acceleration_rad_s2: [3.0, 3.0, 3.0, 4.0, 4.0, 4.0]
+      iterations: 8
+      singular_value_soft: 0.025
+      singular_damping: 0.02
+      rotation_scale_m: 0.15
+      position_tolerance_m: 0.003
+      orientation_tolerance_rad: 0.14
+    # Same robot calibration as config_openwam_piper.yaml.
+    joint_signs: [1, 1, 1, -1, 1, -1]
+    calibration_mode: tool
+    urdf_path: /workspace/cobotmagic_deploy/cobotmagic_deployment/assets/piper_description_cobotmagic_joint5_pitch0.urdf
+    base_link: base_link
+    tip_link: link6
+    max_iters: 80
+    tolerance: 0.0001
+    position_weight: 1.0
+    orientation_weight: 0.25
+    max_position_error_m: 0.04
+    max_orientation_error_rad: 0.8
+    solution_max_position_error_m: 0.005
+    solution_max_orientation_error_rad: 0.05
+    joint_regularization_weight: 0.0
+    max_joint_delta_rad: [0.18, 0.18, 0.18, 0.24, 0.24, 0.24]
+    clip_to_max_joint_delta: true
+    publish_on_failure: false
+    wrist_singularity_avoidance:
+      enabled: false
+  action_filter:
+    enabled: false
+  temporal_ensemble:
+    enabled: false
+  action_log:
+    enabled: true
+    dir: logs/action_commands
+    flush_every_rows: 1
+    rich:
+      enabled: true
+      save_request_images: true
+      save_action_chunks: true
+      request_snapshot_every_n: 1
+  topics:
+    img_front: /camera_f/color/image_raw
+    img_left: /camera_l/color/image_raw
+    img_right: /camera_r/color/image_raw
+    puppet_arm_left: /puppet/joint_left
+    puppet_arm_right: /puppet/joint_right
+    cmd_joint_left: /master/joint_left
+    cmd_joint_right: /master/joint_right
+    puppet_arm_left_pose: /puppet/end_pose_left
+    puppet_arm_right_pose: /puppet/end_pose_right
+    enable_flag: /enable_flag
+  publish_enable_flag: true
+  use_robot_base: false
+  home_position:
+    # Median episode start of the fine-tune's ViFailback successes
+    # (observation.state frame 0, 269 episodes). NOT yet checked on this robot:
+    # watch the first homing. The OpenWAM home (near-zero joints) is outside the
+    # training starts:
+    #   left:  [-0.021682892, 0.0053029759, -0.0041167838, -0.0205490328, 0.2520832419, -0.0147401802, 0.0005]
+    #   right: [0.046383597, 0.0066984962, -0.001186192, 0.0358823091, 0.3131895661, 0.0, 0.0002]
+    mode: linear
+    rate_hz: 100
+    num_steps: 300  # 100 Hz x 3 seconds
+    gripper_move_start_fraction: 0.90
+    settle: true
+    require_settle: true
+    settle_tolerance: 0.04
+    settle_hold_sec: 0.5
+    settle_timeout_sec: 8.0
+    settle_rate_hz: 50
+    left: [-0.4843, 0.5955, -0.5315, -0.0723, 0.7235, -0.0418, 0.0331]
+    right: [0.4202, 0.5452, -0.4959, 0.0829, 0.6602, 0.0559, 0.0174]
+  shutdown_safety:
+    enabled: true
+    hold_current_sec: 0.5
+    hold_rate_hz: 50
+    publish_enable_false: true
+
+zmq:
+  socket_type: req
+  server_bind: tcp://127.0.0.1:5558
+  client_connect: tcp://127.0.0.1:5558

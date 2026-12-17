@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -19,6 +20,7 @@ from typing import Any, Optional
 import numpy as np
 import yaml
 import zmq
+from cobotmagic_deployment.common.bridge_log import cache_rosout_topics_param
 from cobotmagic_deployment.common.policy_server_protocol import client_socket_kind, encode_jpeg
 
 import rospy
@@ -348,6 +350,7 @@ def main() -> None:
     image_msg_type = CompressedImage if image_type == "compressed" else Image
 
     rospy.init_node("cobotmagic_single_right_openvla_bridge", anonymous=True)
+    cache_rosout_topics_param()
     rospy.Subscriber(topics["img_front"], image_msg_type, img_cb("front", image_type, jpeg_quality), queue_size=10)
     rospy.Subscriber(topics["img_right"], image_msg_type, img_cb("right", image_type, jpeg_quality), queue_size=10)
     rospy.Subscriber(topics["puppet_arm_right"], JointState, jr_cb, queue_size=50, tcp_nodelay=True)
@@ -392,6 +395,7 @@ def main() -> None:
             policy_state = make_policy_state(measured, last_command, cfg)
             header = {
                 "task_prompt": task_prompt,
+                "client_pid": os.getpid(),
                 "control_hz": rate_hz,
                 "jright": [float(x) for x in policy_state],
                 "jright_measured": [float(x) for x in measured],

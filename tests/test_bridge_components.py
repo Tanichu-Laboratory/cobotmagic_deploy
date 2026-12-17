@@ -224,3 +224,12 @@ def test_interpolated_publisher_and_settings():
     stop.set()
     assert published[0][-1] == 1.0  # gripper jumps immediately
     assert 0.0 <= published[0][0] < 0.5 and published[-1][0] == pytest.approx(1.0)
+
+
+def test_policy_gripper_input_apply_to_eef_flag():
+    default = PolicyGripperInput({'policy_gripper_input': {'mode': 'commanded'}})
+    assert default.apply_to_eef is False
+    commanded = PolicyGripperInput({'policy_gripper_input': {'mode': 'commanded', 'apply_to_eef': True}})
+    left, right, info = commanded.apply([0] * 6 + [0.036], [0] * 6 + [0.036], 0.0, 0.06558)
+    assert left[-1] == 0.0 and right[-1] == pytest.approx(0.06558)
+    assert info['apply_to_eef'] is True and info['left_measured'] == pytest.approx(0.036)

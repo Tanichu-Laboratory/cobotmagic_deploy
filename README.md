@@ -18,10 +18,11 @@ CobotMagic ROS topics
 
 主な実装は `cobotmagic_deployment/` にあります。
 
-このバージョンで対応するポリシーは **OpenPI、OpenVLA、X-VLA、DreamZero、OpenWAM** です。
+このバージョンで対応するポリシーは **OpenPI、OpenVLA、X-VLA、DreamZero、OpenWAM、Praxis-1** です。
 対応表は[付録A](#付録a-対応ポリシー)を参照してください。
 
 OpenWAMの双腕Piper用重み・専用環境・起動手順は [docs/openwam/OPENWAM_PIPER_DEPLOY.md](docs/openwam/OPENWAM_PIPER_DEPLOY.md) を参照してください。
+Praxis-1（praxis-1-yam + ViFailback LoRA）は [docs/praxis/PRAXIS_PIPER_DEPLOY.md](docs/praxis/PRAXIS_PIPER_DEPLOY.md) を参照してください。
 
 ## 1. 環境構築
 
@@ -237,6 +238,8 @@ HDF5（`episode.hdf5`）またはディレクトリ形式で保存できます�
 | `python -m cobotmagic_deployment.servers.policy_server_xvla_agilex --mock --inference-test` | モックでダミー推論し、アクションの値域を表示 |
 | `bash scripts/serve_openwam_piper.sh --mock --startup-test` | OpenWAMの設定とチェックポイント定義をモデルなしで確認 |
 | `python -m cobotmagic_deployment.tools.smoke_openwam_piper --requests 2` | 起動中のOpenWAMサーバーへ合成観測を送り、応答を検証 |
+| `bash scripts/serve_praxis_piper.sh --mock --startup-test` | Praxisの設定と座標変換をモデルなしで確認 |
+| `python -m cobotmagic_deployment.tools.smoke_praxis_piper --requests 2` | 起動中のPraxisサーバーへ合成観測を送り、応答を検証（`--episode N --frame F` でViFailbackの記録との誤差を表示） |
 | `python -m cobotmagic_deployment.tools.dummy_test_openpi --config ...` | OpenPIポリシーでダミー推論を1回実行 |
 | `python -m cobotmagic_deployment.tools.replay_openwam_ik` | 記録済みEEF指令をIKでオフライン再生 |
 | `python -m cobotmagic_deployment.tools.download_openwam_piper` | OpenWAM公式重みを固定リビジョンで取得し、ハッシュを検証 |
@@ -268,9 +271,10 @@ python -m cobotmagic_deployment.servers.policy_server_xvla_agilex \
 | `cobotmagic_deployment/common/` | ROS非依存の共通モジュール（[7章](#7-新しいポリシーモデルの追加)の表を参照） |
 | `cobotmagic_deployment/configs/` | ROS、通信、アクション、モデル固有のYAML設定 |
 | `cobotmagic_deployment/tools/` | smoke testとモデル検証ツール |
-| `scripts/` | OpenWAM環境構築・起動スクリプトとログ再生・解析スクリプト |
+| `scripts/` | OpenWAM・Praxis環境構築・起動スクリプトとログ再生・解析スクリプト |
 | `tests/` | ブリッジ部品、サーバー実行基盤、通信、IK、OpenWAM変換、グリッパー処理、DreamZeroノイズ適応のテスト |
 | `docs/openwam/` | OpenWAMデプロイ手順と調整・診断記録 |
+| `docs/praxis/` | Praxis-1デプロイ手順と学習データとの対応 |
 | `realsense_bridge/` | 旧版の簡易OpenPIブリッジ（同期型・関節速度アクション）。サンプル設定は1台のRealSenseを3カメラ分に流用 |
 | `aloha.yml` | ROSブリッジ用Conda環境 |
 
@@ -352,7 +356,8 @@ if results is not None:
 | OpenVLA右単腕 | `config_single_right_openvla.yaml` | `ros_bridge_node_single_right.py` | OpenVLA-OFT側サーバー |
 | X-VLA | `config_xvla_agilex.yaml` | `ros_bridge_node.py` | `policy_server_xvla_agilex.py` |
 | DreamZero | `config_dreamzero_agilex.yaml` | `ros_bridge_node.py` | `policy_server_dreamzero_agilex.py` |
-| OpenWAM RoboDojo-Piper | `config_openwam_piper.yaml` | `ros_bridge_node.py`（EEF/IK） | `policy_server_openwam_piper.py` |
+| OpenWAM ViFailback（Piper） | `config_openwam_piper.yaml` | `ros_bridge_node.py`（EEF/IK） | `policy_server_openwam_piper.py` |
+| Praxis-1 ViFailback LoRA（Piper） | `config_praxis_piper.yaml` | `ros_bridge_node.py`（EEF/IK） | `policy_server_praxis_piper.py` |
 
 ### ポリシーサーバー用環境
 
@@ -363,11 +368,12 @@ if results is not None:
 - X-VLA: `/workspace/project/X-VLA`
 - DreamZero: `/workspace/project/dreamzero`
 - OpenWAM: `/workspace/project/OpenWAM`
+- Praxis-1: `/workspace/project/praxis-1-oss`
 
 各モデルリポジトリの手順に従って専用環境を構築し、その環境でポリシーサーバーを起動します。
 チェックポイントや外部リポジトリの場所を変える場合は、対応するYAMLのモデル固有セクションも更新してください。
-外部リポジトリの場所は、OpenPIでは環境変数 `OPENPI_REPO_PATH`、X-VLA・DreamZero・OpenWAMでは
-`xvla.repo_path`、`dreamzero.repo_path`、`openwam.repo_path` で指定します。
+外部リポジトリの場所は、OpenPIでは環境変数 `OPENPI_REPO_PATH`、X-VLA・DreamZero・OpenWAM・Praxisでは
+`xvla.repo_path`、`dreamzero.repo_path`、`openwam.repo_path`、`praxis.repo_path` で指定します。
 
 ### ポリシーサーバー起動例
 
@@ -421,6 +427,12 @@ OpenWAM（専用環境の構築は `scripts/setup_openwam_piper.sh`）:
 bash scripts/serve_openwam_piper.sh
 ```
 
+Praxis-1（専用環境とLoRAマージは `scripts/setup_praxis_piper.sh`、GPUは約80 GB必要）:
+
+```bash
+bash scripts/serve_praxis_piper.sh --device cuda:N
+```
+
 OpenVLAのポリシーサーバーは、OpenVLA-OFT側の手順に従って起動してください
 （YAMLの `openvla` セクションはOpenVLA-OFT側サーバーが読み込みます）。
 
@@ -436,9 +448,10 @@ OpenVLAのポリシーサーバーは、OpenVLA-OFT側の手順に従って起�
 | `policy_server_xvla_agilex` | `--config`、`--bind`、`--mock`（重みを読まず現在姿勢を返す）、`--startup-test`（bindして終了）、`--inference-test`（ダミー推論1回）、`--local-files-only` |
 | `policy_server_dreamzero_agilex` | `--config`、`--bind`、`--startup-test`、`--inference-test`、`--benchmark-runs N`、`--warmup`、`--flash`/`--no-flash`（DiTキャッシュ、既定有効）、`--num-dit-steps`、`--timeout-seconds`、プロンプト操作（`--set-task-prompt`、`--get-task-prompt`、`--clear-task-prompt`、`--prompt-control-bind`、`--prompt-control-connect`、`--prompt-control-timeout-ms`） |
 | `policy_server_openwam_piper` | `--config`、`--bind`、`--mock`（重みを読まず現在EEF姿勢を返す）、`--startup-test`（ソケットを開かずに1回推論して終了）、`--denoise-steps` |
+| `policy_server_praxis_piper` | `--config`、`--bind`、`--device`、`--checkpoint`、`--mock`（重みを読まず現在EEF姿勢を返す）、`--startup-test`（ソケットを開かずに1回推論して終了） |
 
 `--startup-test` の意味はサーバーごとに異なります。X-VLAとDreamZeroではポートをbindして終了し、
-OpenWAMではソケットを開かずに1回推論して終了します。
+OpenWAMとPraxisではソケットを開かずに1回推論して終了します。
 
 OpenPIの学習、正規化統計、データ変換は外部リポジトリで行います。
 詳細は `/workspace/project/openpi/docs/local_mobile_finetune.md` を参照してください。

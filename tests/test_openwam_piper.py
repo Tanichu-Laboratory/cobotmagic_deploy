@@ -190,3 +190,39 @@ def test_gm100_incompatible_layout_still_rejected(change):
     dl.update(change)
     with pytest.raises(ValueError):
         validate_checkpoint({"dataloader": dl})
+
+
+def test_vifailback_checkpoint_layout_accepted():
+    validate_checkpoint({"dataloader": {
+        "type": "vifailback", "variant": "real", "embodiment": "piper",
+        "action_mode": "eef", "unify_action": True,
+        "unify_action_map": ["0-9", "34-43"],
+        "camera_layout": ["cam_high", "cam_left_wrist", "cam_right_wrist"],
+    }})
+
+
+def test_model_gripper_units_roundtrip():
+    raw = dict(GRIP, model_closed=[0.0, 0.0], model_open=[0.0992, 0.0992])
+    state = request_state(header(), raw)
+    np.testing.assert_allclose(state[[9, 19]], [0.0, 0.0992], atol=1e-6)
+    np.testing.assert_allclose(actions_to_bridge(state[None], raw)[0, [6, 13]], [0.0, 0.06558], atol=1e-6)
+
+
+def test_gripper_input_mode_checked_against_proprio_source():
+    from cobotmagic_deployment.common.openwam_piper import check_gripper_input_mode
+    commanded = {"policy_gripper_input": {"mode": "commanded"}}
+    check_gripper_input_mode({"type": "robodojo"}, {})
+    check_gripper_input_mode({"proprio_source": "previous_action_eef"}, commanded)
+    with pytest.raises(ValueError, match="policy_gripper_input"):
+        check_gripper_input_mode({"type": "robodojo"}, commanded)
+    with pytest.raises(ValueError, match="policy_gripper_input"):
+        check_gripper_input_mode({"proprio_source": "previous_action_eef"}, {})
+
+
+def test_model_gripper_units_checked_against_stats():
+    from cobotmagic_deployment.common.openwam_piper import check_gripper_model_range
+    span = np.zeros(20); span[[9, 19]] = 0.114
+    stats = {"eef": {"min": np.zeros(20) - 0.008, "max": span - 0.008}}
+    check_gripper_model_range(stats, dict(GRIP, model_open=[0.0992, 0.0992], model_closed=[0.0, 0.0]))
+    with pytest.raises(ValueError, match="model_"):
+        check_gripper_model_range(stats, GRIP)

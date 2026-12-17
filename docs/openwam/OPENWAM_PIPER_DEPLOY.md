@@ -314,3 +314,55 @@ open_threshold_normalized を [0.90, 0.90] に変更。
 再現: PYTHONPATH=. /workspace/project/OpenWAM/.venv-piper/bin/python scripts/replay_gripper_rebalance.py
 結果: logs/openwam_tracking_diagnosis/gripper_rebalance_20260924.json
 適用にはブリッジのみ再起動。サーバー再起動は不要。実機操作は実施していない。
+
+
+## 2026-09-30 ViFailback step67840: リリースできず上下往復する問題の修正
+
+原因はデプロイ経路。ログ050031の右腕、req25〜34で確認した。
+
+- チェックポイントは `proprio_source: previous_action_eef`（状態＝前回の指令値）で学習されている。
+  しかし `current_eef_*` のグリッパーには実測値（把持中は物体幅0.036、正規化0.55）を入れていた。
+  ViFailbackの開度は二峰性（閉<0.08、開0.2〜0.8で中央値≈0.47）なので、モデルは「開いている」と解釈する。
+  その結果、置く位置で閉じながら上昇し、上の位置で再び下降する。
+- `policy_gripper_input.mode: commanded` は `jleft/jright` しか置き換えず、OpenWAM入力に反映されなかった。
+- `request_relative` が把持中の開く閾値を0.70へ引き上げていた。一方、リリース時の出力は0.5〜0.65。
+
+変更:
+- `policy_gripper_input: {mode: commanded, apply_to_eef: true}`。
+  前回publishしたグリッパー値を `current_eef_*` にも入れる。`apply_to_eef` の既定値はfalseで、X-VLA等は従来どおり。
+- `gripper_hysteresis`: 閉≤0.10、開≥0.30（2回連続で確定）、`request_relative` は無効。開と判定したら全開0.06558。
+
+再推論による検証（稼働サーバーに実リクエストを再送。画像・姿勢はログ固定の開ループ）:
+- 把持中の右グリッパー入力を実測0.036→指令0に変えると、置く位置のreq29/31/33で上昇が消えた（z≈0.19〜0.21に留まる）。
+  開度は0.49〜0.65まで上がった。
+- 新しい閾値では、把持中の16チャンクのうち開いたのは置く位置の5チャンク（開いた時点のz 0.19〜0.24、開く前の上昇なし）。
+  運搬・上方の7チャンクは開かない（最大0.15）。
+- 数値: `logs/openwam_tracking_diagnosis/vifailback_grip_input_replay_050031.json`、`vifailback_grip_fix_replay_050031.json`。
+
+反映はブリッジ再起動のみ（サーバー変更なし）。
+GM100/RoboDojoへ戻す場合は、閾値・`request_relative`・`policy_gripper_input` を旧値（コメント参照）に戻す。
+実機の閉ループでの成功は未確認。
+
+### 051918後: 右手が閉じずに上下往復する問題（閾値の再調整）
+
+原因は、前項で設定した閉じる閾値0.10。把持位置での右手のモデル出力は0.14〜0.29で横ばいになり、そのまま持ち上げに移る。
+この値は0.10まで下がらないため、閉と判定されなかった。
+状態入力の開度を1.0 / 0.8 / 0.6 / 0.47と変えて再推論しても、横ばい値はほぼ変わらない。
+よって状態入力の問題ではない（`logs/openwam_tracking_diagnosis/vifailback_open_state_replay_051918.json`）。
+
+変更: 閉≤0.35、開≥0.45（2回連続で確定、`request_relative` は無効のまま）。
+ログのモデル出力で判定し直すと、把持8チャンクはすべて最下点から+0.2〜1.5cmで閉じる（0.10では0件）。
+リリース出力0.49〜0.74は開と判定、把持中の出力（最大0.28）は閉のまま。
+開く閾値とリリース最小値の差は0.04。アームが上がり始めてから閉じる場合がある。
+ブリッジ再起動で反映。実機の閉ループでは未確認。
+
+## 2026-10-09 RoboDojo-Piper の重みを廃止
+
+RoboDojo-Piper step30000 は実機で正常に動かなかったため、設定から外した。
+`config_openwam_piper.yaml` は ViFailback step67840 専用（`model_open: [0.0992, 0.0992]`、
+`policy_gripper_input.mode: commanded`、ヒステリシス 0.35/0.45）。
+2026-10-08 に分けた `config_openwam_piper_vifailback.yaml` はこれに統合して削除した。
+
+サーバーは起動時に `model_*` を `normalization_stats.npy` と、`policy_gripper_input.mode` を
+checkpoint の `proprio_source` と照合し、合わなければモデル読み込み前に停止する。
+
